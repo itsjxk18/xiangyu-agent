@@ -450,8 +450,8 @@ def show_dashboard():
 
     df_stations = pd.DataFrame(station_data)
 
-    # 使用Plotly创建地图（使用scatter_geo替代scatter_mapbox）
-    fig = px.scatter_geo(
+    # 使用Plotly创建地图
+    fig = px.scatter_mapbox(
         df_stations,
         lat="纬度",
         lon="经度",
@@ -460,17 +460,14 @@ def show_dashboard():
         hover_name="场站",
         hover_data=["小时容量", "附近车辆", "当前排队"],
         color_continuous_scale="Viridis",
-        size_max=30
+        size_max=30,
+        zoom=6,
+        mapbox_style="open-street-map"
     )
     fig.update_layout(
         margin={"r":0,"t":0,"l":0,"b":0},
         height=400,
-        showlegend=True,
-        geo=dict(
-            scope="asia",
-            center=dict(lat=24.5, lon=118.0),
-            projection_scale=5
-        )
+        showlegend=True
     )
     st.plotly_chart(fig, use_container_width=True)
 
