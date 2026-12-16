@@ -450,27 +450,56 @@ def show_dashboard():
 
     df_stations = pd.DataFrame(station_data)
 
-    # 使用Plotly创建地图
-    fig = px.scatter_mapbox(
-        df_stations,
-        lat="纬度",
-        lon="经度",
-        size="小时容量",
-        color="附近车辆",
-        hover_name="场站",
-        hover_data=["小时容量", "附近车辆", "当前排队"],
-        color_continuous_scale="Viridis",
-        size_max=30,
-        zoom=6,
-        mapbox_style="open-street-map"
-    )
-    fig.update_layout(
-        margin={"r":0,"t":0,"l":0,"b":0},
-        height=400,
-        showlegend=True
-    )
-    st.plotly_chart(fig, use_container_width=True)
+       # 使用Plotly创建地图（修复：使用 go.Scattermapbox 替代已废弃的 px.scatter_mapbox）
+    fig = go.Figure()
 
+    # 根据"附近车辆"数量进行颜色映射（Viridis色阶）
+    from plotly.colors import sample_colorscale
+
+    colors = [
+        sample_colorscale("Viridis", (v - df_stations["附近车辆"].min()) / 
+                         max((df_stations["附近车辆"].max() - df_stations["附近车辆"].min()), 1))
+        for v in df_stations["附近车辆"]
+    ]
+
+    fig.add_trace(go.Scattermapbox(
+        lat=df_stations["纬度"],
+        lon=df_stations["经度"],
+        mode="markers",
+        marker=go.scattermapbox.Marker(
+            size=df_stations["小时容量"] * 0.5 + 8,
+            size_min=8,
+            size_max=30,
+            color=colors,
+            colorscale="Viridis",
+            colorbar=dict(title="附近车辆数"),
+        ),
+        customdata=df_stations[["小时容量", "附近车辆", "当前排队"]].values,
+        hovertemplate=(
+            "<b>%{text}</b><br>" +
+            "小时容量: %{customdata[0]}<br>" +
+            "附近车辆: %{customdata[1]}<br>" +
+            "当前排队: %{customdata[2]}" +
+            "<extra></extra>"
+        ),
+        text=df_stations["场站"],
+    ))
+
+    fig.update_layout(
+        margin={"r": 0, "t": 0, "l": 0, "b": 0},
+        height=400,
+        showlegend=True,
+        mapbox=dict(
+            style="open-street-map",
+            center=dict(
+                lat=df_stations["纬度"].mean(),
+                lon=df_stations["经度"].mean(),
+            ),
+            zoom=6,
+        ),
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
     st.markdown('<div class="section-divider"></div>', unsafe_allow_html=True)
 
     # 待排运单列表
