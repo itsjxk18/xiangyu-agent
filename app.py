@@ -466,10 +466,8 @@ def show_dashboard():
         lat=df_stations["纬度"],
         lon=df_stations["经度"],
         mode="markers",
-        marker=go.scattermapbox.Marker(
+                marker=go.scattermapbox.Marker(
             size=df_stations["小时容量"] * 0.5 + 8,
-            size_min=8,
-            size_max=30,
             color=colors,
             colorscale="Viridis",
             colorbar=dict(title="附近车辆数"),
