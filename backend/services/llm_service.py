@@ -1,19 +1,31 @@
 """
 大模型服务封装
-学校内部大模型API调用
+学校内部大模型API调用（支持降级为模拟解析，用于公网演示）
+
+密钥通过环境变量或 Streamlit Secrets 注入，不再写入代码：
+  - 环境变量: XIANGYU_API_BASE / XIANGYU_API_KEY
+  - Streamlit Secrets: .streamlit/secrets.toml 中同名键
 """
+import os
+import re
 import requests
 import json
 import time
 from typing import Dict, List, Optional, Tuple
 
 
-class LLMService:
-    """大模型服务"""
+# 降级模拟数据用的词表（与真实 API 的提示词保持一致）
+MOCK_STATIONS = [
+    "厦门象屿码头", "厦门海沧港区", "漳州招商局码头",
+    "泉州石狮港", "泉州湄洲湾港", "福州马尾港", "莆田秀屿港",
+]
+MOCK_CARGO_TYPES = ["钢材", "煤炭", "矿石", "粮食", "化工品", "建材", "木材"]
+MOCK_VEHICLE_TYPES = ["9.6米", "13米", "17.5米"]
 
-    # API配置
-    API_BASE = "http://202.202.8.8/v1"
-    API_KEY = "sk-AiFNfuISTGqcMvHd4NWd1h7IU4psEcu5ZXi1z66r2SU4FFsk"
+
+class LLMService:
+    """大模型服务（API不可用时自动降级为模拟结果）"""
+
     DEFAULT_MODEL = "DeepSeek-V4-Flash-0731-NVFP4"
 
     # 可用模型列表
@@ -25,9 +37,27 @@ class LLMService:
     ]
 
     def __init__(self):
-        self.api_base = self.API_BASE
-        self.api_key = self.API_KEY
+        self.api_base, self.api_key = self._load_config()
         self.model = self.DEFAULT_MODEL
+
+    @staticmethod
+    def _load_config() -> Tuple[str, str]:
+        """从环境变量 / Streamlit Secrets 读取API配置"""
+        base = os.environ.get("XIANGYU_API_BASE", "")
+        key = os.environ.get("XIANGYU_API_KEY", "")
+        if not base or not key:
+            try:
+                import streamlit as st
+                base = base or st.secrets.get("XIANGYU_API_BASE", "")
+                key = key or st.secrets.get("XIANGYU_API_KEY", "")
+            except Exception:
+                pass  # 本地未配置 secrets 时静默跳过
+        return base, key
+
+    @property
+    def api_configured(self) -> bool:
+        """是否已配置API（未配置时所有AI功能走模拟降级）"""
+        return bool(self.api_base and self.api_key)
 
     def test_connection(self) -> Tuple[bool, str, float]:
         """
@@ -36,6 +66,9 @@ class LLMService:
         Returns:
             (是否成功, 消息, 响应时间秒)
         """
+        if not self.api_configured:
+            return False, "未配置AI API（当前使用模拟演示数据）", 0.0
+
         start_time = time.time()
         try:
             response = requests.post(
@@ -91,6 +124,10 @@ class LLMService:
         """
         model = model or self.model
 
+        if not self.api_configured:
+            return {"success": False, "content": None,
+                    "error": "未配置AI API，将使用模拟演示数据"}
+
         messages = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
@@ -128,9 +165,41 @@ class LLMService:
         except Exception as e:
             return {"success": False, "content": None, "error": str(e)}
 
+    @staticmethod
+    def _mock_parse_order(text: str) -> Dict:
+        """
+        降级模拟解析：用关键词规则从文本提取订单字段（无需联网）
+        """
+        stations = [s for s in MOCK_STATIONS if s in text]
+        pickup_station = stations[0] if stations else None
+        delivery_station = stations[1] if len(stations) > 1 else None
+
+        cargo_type = next((c for c in MOCK_CARGO_TYPES if c in text), None)
+
+        vehicle_match = re.search(r"(9\.6|13|17\.5)\s*米", text)
+        vehicle_type = f"{vehicle_match.group(1)}米" if vehicle_match else None
+
+        weight_match = re.search(r"(\d+(?:\.\d+)?)\s*吨", text)
+        weight_ton = float(weight_match.group(1)) if weight_match else None
+
+        time_match = re.search(r"(明天|后天|今天|下周[一二三四五六日天])[^，。]*?(上午|下午|晚上)?", text)
+        pickup_time = "".join(t for t in (time_match.groups() if time_match else []) if t) or None
+
+        return {
+            "pickup_station": pickup_station,
+            "delivery_station": delivery_station,
+            "cargo_type": cargo_type,
+            "vehicle_type": vehicle_type,
+            "weight_ton": weight_ton,
+            "pickup_time": pickup_time,
+            "delivery_time": None,
+        }
+
     def parse_natural_language_order(self, text: str) -> Dict:
         """
         解析自然语言订单
+
+        真实AI不可用时自动降级为关键词模拟解析（返回 mock=True 标记）。
 
         Args:
             text: 自然语言描述
@@ -170,15 +239,22 @@ class LLMService:
                     content = content.split("```")[1].split("```")[0]
 
                 order_data = json.loads(content.strip())
-                return {"success": True, "data": order_data, "error": None}
+                return {"success": True, "data": order_data, "error": None, "mock": False}
             except json.JSONDecodeError:
                 return {
-                    "success": False,
-                    "data": None,
-                    "error": "解析结果格式错误"
+                    "success": True,
+                    "data": self._mock_parse_order(text),
+                    "error": None,
+                    "mock": True,
                 }
         else:
-            return result
+            # AI不可用 → 降级为模拟解析
+            return {
+                "success": True,
+                "data": self._mock_parse_order(text),
+                "error": result.get("error"),
+                "mock": True,
+            }
 
     def analyze_crisis(self, crisis_info: Dict) -> Dict:
         """
@@ -205,12 +281,26 @@ class LLMService:
 
 请给出处理建议："""
 
-        return self.chat(
+        result = self.chat(
             prompt=prompt,
             system_prompt=system_prompt,
             max_tokens=200,
             temperature=0.5
         )
+
+        if result["success"]:
+            result["mock"] = False
+            return result
+
+        # AI不可用 → 降级为模拟分析
+        order_desc = "、".join(crisis_info.get("affected_orders", [])) or "暂无"
+        mock_content = (
+            f"【模拟分析】危机类型：{crisis_info.get('type', '未知')}，"
+            f"影响运单：{order_desc}。建议：1) 立即通知受影响运单的司机确认现场情况；"
+            f"2) 评估是否需要局部重排，从备选方案调拨空闲运力；"
+            f"3) 向调度员推送预警并持续跟踪异常升级情况。"
+        )
+        return {"success": True, "content": mock_content, "error": result.get("error"), "mock": True}
 
     def generate_scheduling_advice(self, context: Dict) -> Dict:
         """

@@ -1381,7 +1381,10 @@ def show_smart_order_input():
             result = llm.parse_natural_language_order(order_text)
 
             if result["success"]:
-                st.success("✅ 订单解析成功！")
+                if result.get("mock"):
+                    st.warning("⚠️ 未连接校内AI API，以下为**模拟解析结果**（演示数据）")
+                else:
+                    st.success("✅ 订单解析成功！")
 
                 order_data = result["data"]
                 st.markdown("#### 📋 解析结果")
@@ -1393,9 +1396,9 @@ def show_smart_order_input():
                     st.info(f"**卸货场站**: {order_data.get('delivery_station', '未识别')}")
                     st.info(f"**货物类型**: {order_data.get('cargo_type', '未识别')}")
                 with col_b:
-                    st.info(f"**车型要求**: {order_data.get('vehicle_type', '未识别')}")
-                    st.info(f"**重量**: {order_data.get('weight_ton', '未识别')} 吨")
-                    st.info(f"**提货时间**: {order_data.get('pickup_time', '未识别')}")
+                    st.info(f"**车型要求**: {order_data.get('vehicle_type') or '未识别'}")
+                    st.info(f"**重量**: {order_data.get('weight_ton') or '未识别'} 吨")
+                    st.info(f"**提货时间**: {order_data.get('pickup_time') or '未识别'}")
 
                 # 确认按钮
                 st.markdown("---")
@@ -1494,6 +1497,8 @@ def show_crisis_simulation():
 
                 if ai_result["success"]:
                     st.markdown("#### 🤖 AI处理建议")
+                    if ai_result.get("mock"):
+                        st.warning("⚠️ 未连接校内AI API，以下为模拟分析（演示数据）")
                     st.info(ai_result["content"])
                 else:
                     st.warning(f"AI分析失败: {ai_result.get('error', '未知错误')}")
