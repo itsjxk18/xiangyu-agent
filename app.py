@@ -22,6 +22,8 @@ from backend.services.price_service import get_price_service
 from backend.services.anomaly_service import get_anomaly_service
 from backend.services.capacity_service import get_capacity_service
 from backend.services.feedback_service import get_feedback_service
+from backend.services.llm_service import get_llm_service
+from backend.services.crisis_simulator import get_crisis_simulator
 from backend.algorithms.scheduling import get_scheduling_algorithm
 
 # 页面配置
@@ -391,42 +393,6 @@ def get_score_label(score):
 
 def show_dashboard():
     """显示调度工作台（首页）"""
-    st.markdown("### 📊 调度概览")
-
-    # 使用流程图展示调度流程
-    st.markdown("""
-    <div class="process-step">
-        <div class="step-number">1</div>
-        <div class="step-content">
-            <h5>运单接入</h5>
-            <p>系统自动接收待排运单，提取提货/卸货时间窗、车型要求等关键信息</p>
-        </div>
-    </div>
-    <div class="process-step">
-        <div class="step-number">2</div>
-        <div class="step-content">
-            <h5>运力匹配</h5>
-            <p>基于车型、时间窗、场站能力等硬约束筛选可用车辆，计算空驶里程和评分</p>
-        </div>
-    </div>
-    <div class="process-step">
-        <div class="step-number">3</div>
-        <div class="step-content">
-            <h5>方案生成</h5>
-            <p>采用启发式算法生成主方案，并通过局部搜索优化，输出2个备选方案</p>
-        </div>
-    </div>
-    <div class="process-step">
-        <div class="step-number">4</div>
-        <div class="step-content">
-            <h5>人工决策</h5>
-            <p>调度员查看方案详情、评分依据，可选择采纳或覆写方案</p>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.markdown('<div class="section-divider"></div>', unsafe_allow_html=True)
-
     # 场站地图可视化
     st.markdown("### 🗺️ 场站分布与运力热力图")
 
@@ -450,54 +416,83 @@ def show_dashboard():
 
     df_stations = pd.DataFrame(station_data)
 
-       # 使用Plotly创建地图（修复：使用 go.Scattermapbox 替代已废弃的 px.scatter_mapbox）
-    fig = go.Figure()
+    # 使用 Plotly 地理散点图（不需要 Mapbox token）
+    import plotly.express as px
 
-    # 根据"附近车辆"数量进行颜色映射（Viridis色阶）
-    from plotly.colors import sample_colorscale
+    # 准备地图数据
+    map_data = []
+    for s in stations:
+        nearby_vehicles = sum(1 for v in vehicles if v.distance_to(s.location) < 20)
+        map_data.append({
+            "lat": s.location[0],
+            "lon": s.location[1],
+            "name": s.name,
+            "capacity": s.capacity_per_hour,
+            "vehicles": nearby_vehicles,
+            "queue": s.current_queue,
+        })
 
-    colors = [
-        sample_colorscale("Viridis", (v - df_stations["附近车辆"].min()) / 
-                         max((df_stations["附近车辆"].max() - df_stations["附近车辆"].min()), 1))
-        for v in df_stations["附近车辆"]
-    ]
+    df_map = pd.DataFrame(map_data)
 
-    fig.add_trace(go.Scattermapbox(
-        lat=df_stations["纬度"],
-        lon=df_stations["经度"],
-        mode="markers",
-                marker=go.scattermapbox.Marker(
-            size=df_stations["小时容量"] * 0.5 + 8,
-            color=colors,
-            colorscale="Viridis",
-            colorbar=dict(title="附近车辆数"),
-        ),
-        customdata=df_stations[["小时容量", "附近车辆", "当前排队"]].values,
-        hovertemplate=(
-            "<b>%{text}</b><br>" +
-            "小时容量: %{customdata[0]}<br>" +
-            "附近车辆: %{customdata[1]}<br>" +
-            "当前排队: %{customdata[2]}" +
-            "<extra></extra>"
-        ),
-        text=df_stations["场站"],
-    ))
+    # 创建地理散点图
+    fig = px.scatter_geo(
+        df_map,
+        lat="lat",
+        lon="lon",
+        size="capacity",
+        color="vehicles",
+        hover_name="name",
+        hover_data={"lat": False, "lon": False, "capacity": True, "vehicles": True, "queue": True},
+        color_continuous_scale="Oranges",
+        size_max=30,
+        scope="asia",
+        center={"lat": df_map["lat"].mean(), "lon": df_map["lon"].mean()},
+    )
 
     fig.update_layout(
-        margin={"r": 0, "t": 0, "l": 0, "b": 0},
-        height=400,
-        showlegend=True,
-        mapbox=dict(
-            style="open-street-map",
-            center=dict(
-                lat=df_stations["纬度"].mean(),
-                lon=df_stations["经度"].mean(),
-            ),
-            zoom=6,
+        height=500,
+        margin={"r":0,"t":30,"l":0,"b":0},
+        geo=dict(
+            showland=True,
+            landcolor="rgb(220, 235, 252)",
+            showocean=True,
+            oceancolor="rgb(170, 210, 240)",
+            bgcolor="rgba(0,0,0,0)",
+            countrywidth=0.5,
+            countrycolor="rgb(180, 200, 220)",
+            coastlinecolor="rgb(150, 180, 210)",
+            showcoastlines=True,
+            projection_type="equirectangular"
         ),
+        title="场站分布与运力热力图",
+        coloraxis_colorbar=dict(title="附近车辆数")
     )
 
     st.plotly_chart(fig, use_container_width=True)
+
+    # 显示场站详细信息
+    st.markdown("#### 📍 场站详情")
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.dataframe(
+            df_map[["name", "capacity", "vehicles", "queue"]].rename(columns={
+                "name": "场站名称",
+                "capacity": "小时容量",
+                "vehicles": "附近车辆",
+                "queue": "当前排队"
+            }),
+            use_container_width=True,
+            hide_index=True
+        )
+
+    with col2:
+        # 显示统计信息
+        st.metric("总场站数", len(df_map))
+        st.metric("平均容量", f"{df_map['capacity'].mean():.1f}")
+        st.metric("总附近车辆", int(df_map['vehicles'].sum()))
+        st.metric("总排队数", int(df_map['queue'].sum()))
+
     st.markdown('<div class="section-divider"></div>', unsafe_allow_html=True)
 
     # 待排运单列表
@@ -778,7 +773,7 @@ def show_current_plan():
     with col1:
         if st.button("✅ 采纳方案", type="primary", use_container_width=True):
             feedback_service = get_feedback_service()
-            feedback_service.record_adoption(plan.id, True)
+            feedback_service.record_adoption(current_plan.id, True)
             st.success("方案已采纳！")
 
     with col2:
@@ -1357,6 +1352,177 @@ def show_architecture():
     st.dataframe(df_modules, use_container_width=True, hide_index=True)
 
 
+def show_smart_order_input():
+    """显示智能订单输入页面"""
+    st.markdown("### 🤖 智能订单输入")
+    st.markdown("通过自然语言描述，AI自动解析并生成结构化订单")
+
+    llm = get_llm_service()
+
+    # 输入区域
+    col1, col2 = st.columns([3, 1])
+    with col1:
+        order_text = st.text_area(
+            "请输入订单描述",
+            placeholder="例如：明天上午从厦门象屿码头发一单钢材到福州马尾港，大概30吨，需要13米车",
+            height=100,
+            key="smart_order_input"
+        )
+    with col2:
+        st.markdown("#### 💡 示例")
+        st.markdown("""
+        - 明天从厦门到泉州，20吨煤炭
+        - 后天漳州到莆田，17.5米车运建材
+        - 下周一厦门海沧到福州，钢材50吨
+        """)
+
+    if st.button("🔍 AI解析订单", type="primary", disabled=not order_text):
+        with st.spinner("AI正在解析订单信息..."):
+            result = llm.parse_natural_language_order(order_text)
+
+            if result["success"]:
+                st.success("✅ 订单解析成功！")
+
+                order_data = result["data"]
+                st.markdown("#### 📋 解析结果")
+
+                # 展示解析结果
+                col_a, col_b = st.columns(2)
+                with col_a:
+                    st.info(f"**提货场站**: {order_data.get('pickup_station', '未识别')}")
+                    st.info(f"**卸货场站**: {order_data.get('delivery_station', '未识别')}")
+                    st.info(f"**货物类型**: {order_data.get('cargo_type', '未识别')}")
+                with col_b:
+                    st.info(f"**车型要求**: {order_data.get('vehicle_type', '未识别')}")
+                    st.info(f"**重量**: {order_data.get('weight_ton', '未识别')} 吨")
+                    st.info(f"**提货时间**: {order_data.get('pickup_time', '未识别')}")
+
+                # 确认按钮
+                st.markdown("---")
+                if st.button("✅ 确认并创建订单", type="primary"):
+                    st.session_state.smart_order_created = True
+                    st.balloons()
+                    st.success("订单已创建！可在调度工作台查看")
+            else:
+                st.error(f"❌ 解析失败: {result.get('error', '未知错误')}")
+                st.markdown("请尝试更详细的描述，或检查API连接状态")
+
+    # 显示最近的订单创建记录
+    if st.session_state.get('smart_order_created'):
+        st.markdown("---")
+        st.success("🎉 最近创建的订单已加入待排程列表")
+
+
+def show_crisis_simulation():
+    """显示危机模拟页面"""
+    st.markdown("### 🚨 危机模拟演练")
+    st.markdown("模拟运输过程中的突发危机，测试系统应对能力")
+
+    simulator = get_crisis_simulator()
+    llm = get_llm_service()
+
+    # 获取预设场景
+    scenarios = simulator.get_preset_scenarios()
+
+    # 场景选择
+    st.markdown("#### 选择危机场景")
+    scenario_options = {f"{s['title']} ({s['severity']})": s for s in scenarios}
+    selected_scenario_name = st.selectbox(
+        "预设场景",
+        options=list(scenario_options.keys()),
+        key="crisis_scenario_select"
+    )
+
+    selected_scenario = scenario_options[selected_scenario_name]
+
+    # 自定义描述（可选）
+    custom_desc = st.text_input(
+        "自定义描述（可选，留空使用预设描述）",
+        key="crisis_custom_desc"
+    )
+
+    # 模拟按钮
+    col1, col2 = st.columns([1, 1])
+    with col1:
+        if st.button("🚀 开始模拟", type="primary", key="crisis_start"):
+            crisis = simulator.simulate_crisis(
+                selected_scenario["type"],
+                custom_desc if custom_desc else None
+            )
+            st.session_state.active_crisis = crisis
+            st.rerun()
+
+    with col2:
+        if st.button("🔄 重置所有危机", key="crisis_reset"):
+            if simulator.get_active_crisis():
+                simulator.resolve_crisis(simulator.get_active_crisis().id)
+            if 'active_crisis' in st.session_state:
+                del st.session_state.active_crisis
+            st.rerun()
+
+    # 显示当前活跃危机
+    active_crisis = simulator.get_active_crisis()
+    if active_crisis:
+        st.markdown("---")
+        st.markdown("#### 🚨 当前危机状态")
+
+        # 危机信息卡片
+        severity_color = simulator.get_severity_color(active_crisis.severity)
+        st.markdown(f"""
+        <div style="border: 2px solid {severity_color}; border-radius: 10px; padding: 15px; background-color: {severity_color}15;">
+            <h4 style="color: {severity_color}; margin: 0;">{active_crisis.title}</h4>
+            <p style="margin: 10px 0;"><strong>严重程度:</strong> <span style="color: {severity_color}; font-weight: bold;">{active_crisis.severity}</span></p>
+            <p style="margin: 10px 0;"><strong>描述:</strong> {active_crisis.description}</p>
+            <p style="margin: 10px 0;"><strong>影响运单:</strong> {', '.join(active_crisis.affected_orders)}</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+        # 建议处理措施
+        st.markdown("#### 建议处理措施")
+        for i, action in enumerate(active_crisis.suggested_actions, 1):
+            st.markdown(f"{i}. {action}")
+
+        # AI分析按钮
+        if st.button("🤖 AI分析危机", key="crisis_ai_analysis"):
+            with st.spinner("AI正在分析危机..."):
+                ai_result = llm.analyze_crisis({
+                    "type": active_crisis.type,
+                    "description": active_crisis.description,
+                    "affected_orders": active_crisis.affected_orders,
+                    "status": "active"
+                })
+
+                if ai_result["success"]:
+                    st.markdown("#### 🤖 AI处理建议")
+                    st.info(ai_result["content"])
+                else:
+                    st.warning(f"AI分析失败: {ai_result.get('error', '未知错误')}")
+
+        # 解决危机按钮
+        if st.button("✅ 危机已解决", type="primary", key="crisis_resolve"):
+            simulator.resolve_crisis(active_crisis.id)
+            if 'active_crisis' in st.session_state:
+                del st.session_state.active_crisis
+            st.success("危机已处理，系统恢复正常")
+            st.rerun()
+
+    # 显示危机历史
+    history = simulator.get_crisis_history()
+    if history:
+        st.markdown("---")
+        st.markdown("#### 📜 危机处理历史")
+        history_data = []
+        for c in history:
+            history_data.append({
+                "危机ID": c.id,
+                "类型": c.type,
+                "严重程度": c.severity,
+                "状态": "已解决" if c != active_crisis else "处理中",
+                "时间": c.created_at.strftime("%H:%M:%S")
+            })
+        st.dataframe(pd.DataFrame(history_data), use_container_width=True, hide_index=True)
+
+
 def main():
     """主函数"""
     init_session_state()
@@ -1364,14 +1530,24 @@ def main():
     # 侧边栏导航
     st.sidebar.markdown("## 🧭 功能导航")
 
-    # 自定义导航卡片
+    # 页面与显示内容的对应关系：
+    # dashboard   -> show_dashboard()        场站地图、待排运单
+    # smart_order -> show_smart_order_input() 自然语言下单、AI解析
+    # scheduling  -> show_scheduling()       排程方案、评分分析
+    # crisis      -> show_crisis_simulation() 危机场景、应对演练
+    # anomaly     -> show_anomaly_monitor()  异常列表、处置建议
+    # price       -> show_price_analysis()   运价区间、偏离检查
+    # feedback    -> show_feedback_summary()  采纳率、覆写记录
+    # architecture-> show_architecture()     五层架构说明
     pages = [
-        ("dashboard", "📊 调度工作台", "运单概览、场站地图、待排运单"),
-        ("scheduling", "🔄 组合排程", "智能排程、方案对比、评分分析"),
-        ("anomaly", "⚠️ 异常监控", "异常检测、分级处置、重排触发"),
-        ("price", "💰 运价分析", "历史价格、区间参考、偏离检查"),
-        ("feedback", "📊 反馈统计", "采纳率、覆写记录、趋势分析"),
-        ("architecture", "🏗️ 系统架构", "五层架构、模块关系、技术说明"),
+        ("dashboard", "📊 调度工作台", "场站地图、待排运单"),
+        ("smart_order", "🤖 智能订单", "自然语言下单、AI解析"),
+        ("scheduling", "🔄 组合排程", "排程方案、评分分析"),
+        ("crisis", "🚨 危机模拟", "危机场景、应对演练"),
+        ("anomaly", "⚠️ 异常监控", "异常列表、处置建议"),
+        ("price", "💰 运价分析", "运价区间、偏离检查"),
+        ("feedback", "📊 反馈统计", "采纳率、覆写记录"),
+        ("architecture", "🏗️ 系统架构", "五层架构说明"),
     ]
 
     # 使用session_state跟踪当前页面
@@ -1403,18 +1579,27 @@ def main():
 
     # 显示头部
     show_header()
-    show_metrics()
 
-    # 根据当前页面显示内容
+    # 关键指标卡（待排运单/可用车辆等）仅属于调度工作台
+    if st.session_state.current_page == "dashboard":
+        show_metrics()
+
+    # 根据当前页面显示内容（与侧边栏按钮一一对应）
     current_page = st.session_state.current_page
 
     if current_page == "dashboard":
         show_dashboard()
 
+    elif current_page == "smart_order":
+        show_smart_order_input()
+
     elif current_page == "scheduling":
         show_scheduling()
         if st.session_state.get('show_override_dialog'):
             show_override_dialog()
+
+    elif current_page == "crisis":
+        show_crisis_simulation()
 
     elif current_page == "anomaly":
         show_anomaly_monitor()
